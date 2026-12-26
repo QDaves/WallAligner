@@ -13,7 +13,7 @@ public static class WallLayout
         double baseline = 3.59375;
         if (room.plan.WallHeight >= 0)
             return baseline + room.plan.WallHeight * (room.entry == new Point(x, y) ? 1 : 2);
-        return baseline + (room.entry == new Point(x, y) ? 0 : Math.Max(0, room.plan.Tiles.DefaultIfEmpty(0).Max()));
+        return baseline + (room.entry == new Point(x, y) ? 0 : room.max_tile_height);
     }
 
     public static APoint project(RoomView room, WallLocation location)

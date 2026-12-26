@@ -14,6 +14,24 @@ namespace WallAligner;
 public sealed class WallCanvas : Control
 {
     static readonly IBrush overlay_input = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0));
+    static readonly IBrush canvas_background = Brush.Parse("#D9303733");
+    static readonly IBrush empty_text_brush = Brush.Parse("#D6DDD6");
+    static readonly IBrush floor_overlay_brush = Brush.Parse("#789287");
+    static readonly IBrush floor_brush = Brush.Parse("#465149");
+    static readonly IBrush item_normal_brush = Brush.Parse("#F2F3EA");
+    static readonly IBrush item_active_brush = Brush.Parse("#F2C464");
+    static readonly IBrush item_done_brush = Brush.Parse("#83D6A3");
+    static readonly IBrush accent_blue_brush = Brush.Parse("#85C8E8");
+    static readonly IBrush selection_fill = Brush.Parse("#253CA275");
+    static readonly IPen item_outline_pen = new Pen(Brush.Parse("#18251D"), 2);
+    static readonly IPen active_ring_pen = new Pen(item_active_brush, 1);
+    static readonly IPen active_box_pen = new Pen(item_active_brush, 1) { DashStyle = DashStyle.Dash };
+    static readonly IPen active_stroke_pen = new Pen(item_active_brush, 2);
+    static readonly IPen done_pen = new Pen(item_done_brush, 2);
+    static readonly IPen moving_pen = new Pen(item_active_brush, 2);
+    static readonly IPen trail_pen = new Pen(Brush.Parse("#66879887"), 1);
+    static readonly IPen guide_pen = new Pen(accent_blue_brush, 1) { DashStyle = DashStyle.Dash };
+    static readonly IPen selection_pen = new Pen(Brush.Parse("#80CCA6"), 1);
     enum Gesture { None, Pan, Select, Item, Drawing, Resize, Rotate, Stroke }
     public IWallSession? session;
     public readonly HashSet<Id> selected = [];
@@ -814,17 +832,17 @@ public sealed class WallCanvas : Control
         var matrix = Matrix.CreateTranslation(-center.X, -center.Y) * Matrix.CreateScale(zoom, zoom) *
             Matrix.CreateTranslation(Bounds.Width / 2, Bounds.Height / 2);
         using (context.PushTransform(matrix))
-            context.DrawGeometry(null, new Pen(Brush.Parse(overlay ? "#789287" : "#465149"), .75 / zoom), geometry);
+            context.DrawGeometry(null, new Pen(overlay ? floor_overlay_brush : floor_brush, .75 / zoom), geometry);
     }
 
     public override void Render(DrawingContext context)
     {
         base.Render(context);
-        context.DrawRectangle(overlay ? overlay_input : Brush.Parse("#D9303733"), null, new Rect(Bounds.Size));
+        context.DrawRectangle(overlay ? overlay_input : canvas_background, null, new Rect(Bounds.Size));
         if (session?.room is null)
         {
             var text = new FormattedText("Open a room to start aligning", CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight, new Typeface(FontFamily.Default), 18, Brush.Parse("#D6DDD6"));
+                FlowDirection.LeftToRight, new Typeface(FontFamily.Default), 18, empty_text_brush);
             context.DrawText(text, new Point((Bounds.Width - text.Width) / 2, Bounds.Height / 2));
         }
         else if (!overlay) render_scene(context);
@@ -834,9 +852,6 @@ public sealed class WallCanvas : Control
     {
         if (session?.room is not { } room) return;
         render_floor(context);
-        var normal = Brush.Parse("#F2F3EA");
-        var active = Brush.Parse("#F2C464");
-        var outline = new Pen(Brush.Parse("#18251D"), 2);
         foreach (var item in room.items)
         {
             var point = screen(position(item));
@@ -846,58 +861,56 @@ public sealed class WallCanvas : Control
                 var destination = point;
                 var actual = screen(WallLayout.project(room, item.location));
                 bool done = confirmed.Contains(item.id) && item.location == target && placement(item) == item.location;
-                var color = Brush.Parse(done ? "#83D6A3" : "#F2C464");
                 if (!done && ((Vector)(destination - actual)).Length > 2)
                 {
-                    context.DrawLine(new Pen(Brush.Parse("#66879887"), 1), actual, destination);
-                    context.DrawEllipse(normal, outline, actual, 3, 3);
+                    context.DrawLine(trail_pen, actual, destination);
+                    context.DrawEllipse(item_normal_brush, item_outline_pen, actual, 3, 3);
                 }
-                context.DrawEllipse(done ? color : null, new Pen(color, 2), destination, 6, 6);
+                context.DrawEllipse(done ? item_done_brush : null, done ? done_pen : moving_pen, destination, 6, 6);
                 continue;
             }
-            context.DrawEllipse(chosen ? active : normal, outline, point, chosen ? 6 : 4.5, chosen ? 6 : 4.5);
-            if (chosen) context.DrawEllipse(null, new Pen(active, 1), point, 10, 10);
+            context.DrawEllipse(chosen ? item_active_brush : item_normal_brush, item_outline_pen, point, chosen ? 6 : 4.5, chosen ? 6 : 4.5);
+            if (chosen) context.DrawEllipse(null, active_ring_pen, point, 10, 10);
         }
         foreach (var item in drawings.Where(x => x.outline.Length > 0 && x != editing_text))
         {
             bool chosen = selected_drawings.Contains(item);
             var origin = screen(item.origin);
             using (context.PushTransform(Matrix.CreateScale(zoom, zoom) * Matrix.CreateTranslation(origin.X, origin.Y)))
-                if (item.geometry is not null) context.DrawGeometry(null, new Pen(chosen ? active : Brush.Parse("#85C8E8"), 1.5 / zoom), item.geometry);
+                if (item.geometry is not null) context.DrawGeometry(null, new Pen(chosen ? item_active_brush : accent_blue_brush, 1.5 / zoom), item.geometry);
             for (int i = 0; i < item.points.Length; i++)
                 if (i >= item.items.Length || !moving.ContainsKey(item.items[i].id))
-                    context.DrawEllipse(chosen ? active : normal, outline, screen(item.origin + (Vector)item.points[i]), 4.5, 4.5);
+                    context.DrawEllipse(chosen ? item_active_brush : item_normal_brush, item_outline_pen, screen(item.origin + (Vector)item.points[i]), 4.5, 4.5);
         }
         foreach (var move in grid_moves)
-            context.DrawEllipse(Brush.Parse("#85C8E8"), outline, screen(WallLayout.project(room, move.after)), 4.5, 4.5);
-        var guide = new Pen(Brush.Parse("#85C8E8"), 1) { DashStyle = DashStyle.Dash };
+            context.DrawEllipse(accent_blue_brush, item_outline_pen, screen(WallLayout.project(room, move.after)), 4.5, 4.5);
         if (guide_x is { } x)
         {
             double sx = screen(new Point(x, 0)).X;
-            context.DrawLine(guide, new Point(sx, 0), new Point(sx, Bounds.Height));
+            context.DrawLine(guide_pen, new Point(sx, 0), new Point(sx, Bounds.Height));
         }
         if (guide_y is { } y)
         {
             double sy = screen(new Point(0, y)).Y;
-            context.DrawLine(guide, new Point(0, sy), new Point(Bounds.Width, sy));
+            context.DrawLine(guide_pen, new Point(0, sy), new Point(Bounds.Width, sy));
         }
         if (guide_angle is { } angle)
         {
             var label = new FormattedText($"{angle:0}°", CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight, new Typeface(FontFamily.Default), 12, Brush.Parse("#85C8E8"));
+                FlowDirection.LeftToRight, new Typeface(FontFamily.Default), 12, accent_blue_brush);
             context.DrawText(label, rotation_handle + new Vector(14, -8));
         }
         if (editing_text is null && transformable)
         {
-            context.DrawRectangle(null, new Pen(active, 1) { DashStyle = DashStyle.Dash }, pattern_box);
+            context.DrawRectangle(null, active_box_pen, pattern_box);
             foreach (var handle in handles())
-                context.DrawRectangle(active, outline, new Rect(handle.X - 6, handle.Y - 6, 12, 12));
-            context.DrawLine(new Pen(active, 1), new Point(pattern_box.Center.X, pattern_box.Top), rotation_handle);
-            context.DrawEllipse(active, outline, rotation_handle, 6, 6);
+                context.DrawRectangle(item_active_brush, item_outline_pen, new Rect(handle.X - 6, handle.Y - 6, 12, 12));
+            context.DrawLine(active_ring_pen, new Point(pattern_box.Center.X, pattern_box.Top), rotation_handle);
+            context.DrawEllipse(item_active_brush, item_outline_pen, rotation_handle, 6, 6);
         }
         if (gesture == Gesture.Select)
-            context.DrawRectangle(Brush.Parse("#253CA275"), new Pen(Brush.Parse("#80CCA6"), 1), selection);
+            context.DrawRectangle(selection_fill, selection_pen, selection);
         for (int i = 1; i < stroke.Count; i++)
-            context.DrawLine(new Pen(active, 2), screen(stroke[i - 1]), screen(stroke[i]));
+            context.DrawLine(active_stroke_pen, screen(stroke[i - 1]), screen(stroke[i]));
     }
 }

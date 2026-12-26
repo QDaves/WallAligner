@@ -18,20 +18,16 @@ public partial class MainWindow
     bool grid_ascending = true;
     long grid_generation = -1;
     long grid_room = -1;
-    readonly GridView grid_view = new();
+    GridView? grid_view;
     Window? grid_window;
+    Furniture[] grid_choices = [];
     bool grid_open => grid_window?.IsVisible == true;
     bool grid_preview => grid_open;
     T grid_control<T>(string name) where T : Control =>
-        grid_view.FindControl<T>(name) ?? throw new InvalidOperationException($"Missing grid control: {name}");
+        grid_view?.FindControl<T>(name) ?? throw new InvalidOperationException($"Missing grid control: {name}");
 
     void setup_grid()
     {
-        void bind_grid(string name, Action action) => grid_control<Button>(name).Click += (_, _) =>
-        {
-            try { action(); }
-            catch (Exception error) { grid_error(error.Message); }
-        };
         session.item_changed += grid_capture_item;
         session.start_picked += grid_start_picked;
         canvas.grid_picked += point =>
@@ -39,8 +35,26 @@ public partial class MainWindow
             if (session.room is not { } room) return;
             var anchor = grid.start ?? room.items.FirstOrDefault()?.location ?? new WallLocation(0, 0, 0, 0, WallOrientation.Right);
             grid.start = WallLayout.locate(room, point, anchor);
-            grid_control<ToggleButton>("grid_pick").IsChecked = false;
+            if (grid_view is not null) grid_control<ToggleButton>("grid_pick").IsChecked = false;
             refresh_grid();
+        };
+        bind("grid_button", () =>
+        {
+            ensure_grid_window();
+            if (!grid_open) { grid_window!.Show(this); grid_window.WindowStartupLocation = WindowStartupLocation.Manual; }
+            grid_window!.Activate();
+            refresh_grid();
+        });
+    }
+
+    void ensure_grid_window()
+    {
+        if (grid_window is not null) return;
+        grid_view = new GridView();
+        void bind_grid(string name, Action action) => grid_control<Button>(name).Click += (_, _) =>
+        {
+            try { action(); }
+            catch (Exception error) { grid_error(error.Message); }
         };
         grid_window = new Window
         {
@@ -77,12 +91,6 @@ public partial class MainWindow
                 e.Key == Key.Up ? -1 : e.Key == Key.Down ? 1 : 0);
             e.Handled = true;
         };
-        bind("grid_button", () =>
-        {
-            if (!grid_open) { grid_window.Show(this); grid_window.WindowStartupLocation = WindowStartupLocation.Manual; }
-            grid_window.Activate();
-            refresh_grid();
-        });
         bind_grid("grid_up", () => shift_grid(0, -1));
         bind_grid("grid_down", () => shift_grid(0, 1));
         bind_grid("grid_left", () => shift_grid(-1, 0));
@@ -164,6 +172,8 @@ public partial class MainWindow
         };
         bind_grid("grid_load", () => _ = grid_file(false));
         bind_grid("grid_save", () => _ = grid_file(true));
+        refresh_grid_sources(grid_choices);
+        write_grid();
     }
 
     void shift_grid(int x, int y)
@@ -202,6 +212,7 @@ public partial class MainWindow
         grid_generation = room?.generation ?? -1;
         grid_room = room?.id ?? -1;
         grid = new();
+        if (grid_view is null) return;
         grid_control<ToggleButton>("grid_capture").IsChecked = false;
         grid_control<ToggleButton>("grid_pick").IsChecked = false;
         write_grid();
@@ -209,6 +220,8 @@ public partial class MainWindow
 
     void refresh_grid_sources(Furniture[] choices)
     {
+        grid_choices = choices;
+        if (grid_view is null) return;
         grid_loading = true;
         try
         {
@@ -223,7 +236,7 @@ public partial class MainWindow
 
     void grid_capture_item(WallEntry item) => Dispatcher.UIThread.Post(() =>
     {
-        if (closed || queue.busy || grid_control<ToggleButton>("grid_capture").IsChecked != true || session.room is not { } room || grid.cells.Any(x => x.id == item.id)) return;
+        if (closed || queue.busy || grid_view is null || grid_control<ToggleButton>("grid_capture").IsChecked != true || session.room is not { } room || grid.cells.Any(x => x.id == item.id)) return;
         grid.assign(grid.cells.Select(x => x.id).Append(item.id), room);
         write_grid();
     });
@@ -232,7 +245,7 @@ public partial class MainWindow
     {
         if (closed) return;
         grid.start = location;
-        grid_control<ToggleButton>("grid_pick").IsChecked = false;
+        if (grid_view is not null) grid_control<ToggleButton>("grid_pick").IsChecked = false;
         refresh_grid();
     });
 
@@ -280,6 +293,7 @@ public partial class MainWindow
 
     void refresh_grid()
     {
+        if (grid_view is null) return;
         try
         {
             var room = session.room;

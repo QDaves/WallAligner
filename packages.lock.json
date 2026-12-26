@@ -36,14 +36,20 @@
           "Avalonia": "12.1.2"
         }
       },
+      "Microsoft.NET.ILLink.Tasks": {
+        "type": "Direct",
+        "requested": "[10.0.8, )",
+        "resolved": "10.0.8",
+        "contentHash": "dVbSXGIFNR5nZcv2tOLoWI+a9T4jtFd77IYjuND+QVe360qWgAF7H0WtoopYhRw/+SgpGUTyrkrh+65+ClNnfw=="
+      },
       "QX": {
         "type": "Direct",
-        "requested": "[0.1.3, )",
-        "resolved": "0.1.3",
-        "contentHash": "l5o8Qz8V+Yb3vr912npxAXn9r6rIrj9Sn7Stf0ueGYD5+nVqvnJjdySGCiQvhy/gWANh/5AcNVusl5AeEfbr6w==",
+        "requested": "[0.1.11, )",
+        "resolved": "0.1.11",
+        "contentHash": "PsCUeeHg7d5C6F0bc1vNUAPyZOyW3ZrIPxWPPu6I1e4Srbsv1vRdwSyRnu2Hpppune2v9NmmAzVadVMO5CDmZA==",
         "dependencies": {
           "NodaTime": "3.3.5",
-          "QX.Core": "0.1.3",
+          "QX.Core": "0.1.11",
           "SharpCompress": "0.50.0"
         }
       },
@@ -183,8 +189,8 @@
       },
       "QX.Core": {
         "type": "Transitive",
-        "resolved": "0.1.3",
-        "contentHash": "8zqgpeXRpRo5mfqQhMs3sRqo1866IXDEdvGzQKoJ/Xx3j+RnlIunsv9Bbu/lMflxmY68dwdb/aKS6TTGlleNeg=="
+        "resolved": "0.1.11",
+        "contentHash": "2NQV8N1Cr4Mbh/4WiNguh0GiDMgNUNcd7wDtNHdC8haM2sj0RrqdTW43pg3HIidxEeIlPaPE7hF+nROJkH8Zyg=="
       },
       "SharpCompress": {
         "type": "Transitive",

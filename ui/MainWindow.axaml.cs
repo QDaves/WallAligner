@@ -356,10 +356,11 @@ public partial class MainWindow : Window
             }
             update_preview(false);
         };
-        var fonts = FontManager.Current.SystemFonts.Select(f => f.Name).Order().ToArray();
-        control<ComboBox>("font_input").ItemsSource = fonts;
-        control<ComboBox>("font_input").SelectedItem = fonts.FirstOrDefault(x => x == "Segoe UI") ?? fonts.FirstOrDefault();
-        control<ComboBox>("font_input").SelectionChanged += (_, _) => schedule_preview();
+        var font_box = control<ComboBox>("font_input");
+        font_box.ItemsSource = new[] { "Segoe UI" };
+        font_box.SelectedItem = "Segoe UI";
+        font_box.SelectionChanged += (_, _) => schedule_preview();
+        _ = load_fonts(lifetime.Token);
         control<ComboBox>("shape_input").SelectedIndex = 0;
         control<ComboBox>("shape_input").SelectionChanged += (_, _) =>
         {
@@ -380,6 +381,12 @@ public partial class MainWindow : Window
         Opened += (_, _) => { refresh(); canvas.center_view(); };
         Closing += async (_, e) =>
         {
+            if (session.launched_by_host && !closing && e.CloseReason == WindowCloseReason.WindowClosing)
+            {
+                e.Cancel = true;
+                hide_hosted();
+                return;
+            }
             if (!queue.busy || closing) return;
             e.Cancel = true;
             queue.cancel();
@@ -398,6 +405,7 @@ public partial class MainWindow : Window
             lifetime.Dispose();
             overlay_pointer?.Dispose();
             guide?.Close();
+            grid_window?.Close();
             try { session.restore_preview(); } catch (InvalidOperationException) { }
             session.changed -= session_changed;
             session.item_changed -= grid_capture_item;
@@ -411,6 +419,52 @@ public partial class MainWindow : Window
             queue.Dispose();
             input_region.Dispose();
         };
+    }
+
+    async Task load_fonts(CancellationToken token)
+    {
+        try
+        {
+            var fonts = await Task.Run(() => FontManager.Current.SystemFonts.Select(f => f.Name).Order().ToArray(), token).ConfigureAwait(false);
+            if (token.IsCancellationRequested || fonts.Length == 0) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (closed) return;
+                bool previous = switching;
+                switching = true;
+                try
+                {
+                    var box = control<ComboBox>("font_input");
+                    var current = box.SelectedItem as string;
+                    box.ItemsSource = fonts;
+                    box.SelectedItem = fonts.FirstOrDefault(x => x == current)
+                        ?? fonts.FirstOrDefault(x => x == "Segoe UI")
+                        ?? fonts[0];
+                }
+                finally { switching = previous; }
+            });
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch { }
+    }
+
+    void hide_hosted()
+    {
+        end_text_edit(false);
+        grid_window?.Hide();
+        if (control<ToggleButton>("clickthrough_button").IsChecked == true)
+            control<ToggleButton>("clickthrough_button").IsChecked = false;
+        overlay_pointer?.disable();
+        if (!queue.busy)
+            try { session.restore_preview(); } catch (InvalidOperationException) { }
+        Hide();
+    }
+
+    public void force_close()
+    {
+        closing = true;
+        queue.cancel();
+        Close();
     }
 
     void number_input(string name, double minimum, double maximum, double initial)

@@ -13,10 +13,14 @@ namespace WallAligner.Core;
 public sealed record WallEntry(Id id, int kind, string name, WallLocation location);
 
 public sealed record RoomView(long id, long generation, string name, FloorPlan plan,
-    Point entry, bool can_edit, IReadOnlyList<WallEntry> items);
+    Point entry, bool can_edit, IReadOnlyList<WallEntry> items)
+{
+    public double max_tile_height { get; } = Math.Max(0, plan.Tiles.DefaultIfEmpty(0).Max());
+}
 
 public interface IWallSession : IAsyncDisposable
 {
+    bool launched_by_host { get; }
     RoomView? room { get; }
     string status { get; }
     event Action? changed;
@@ -31,24 +35,29 @@ public interface IWallSession : IAsyncDisposable
 public sealed class WallSession : IWallSession
 {
     public const int preview_limit = 350;
-    readonly GameHost host;
+    readonly GEarthOptions options;
+    readonly object host_gate = new();
     readonly object snapshot_gate = new();
     readonly Dictionary<Id, int> item_indices = [];
     readonly Dictionary<Id, WallItem> furniture = [];
     readonly Dictionary<Id, (WallLocation target, WallEntry source)> previews = [];
+    readonly TaskCompletionSource host_closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    GameHost? host;
+    IDisposable? move_capture;
+    bool disposed;
     long preview_generation = -1;
-    readonly IDisposable move_capture;
     public event Action? changed;
     public event Action<WallEntry>? item_changed;
     public event Action<WallLocation>? start_picked;
     public bool pick_start { get; set; }
     public event Action? activated;
+    public bool launched_by_host => options.IsLaunchedByGEarth;
     public RoomView? room { get; private set; }
     public string status { get; private set; } = "Connecting to G-Earth";
 
     public WallSession(string[] args)
     {
-        var options = GEarthOptions.Parse(args, new GEarthOptions
+        options = GEarthOptions.Parse(args, new GEarthOptions
         {
             Title = "WallAligner",
             Description = "Arrange wall furniture, draw shapes and align directly over the room.",
@@ -56,56 +65,79 @@ public sealed class WallSession : IWallSession
             Version = "2.0.0",
             OnClickUsed = true
         });
-        host = new GameHost(new GameHostOptions { GEarth = options, ReconnectTransport = true });
-        host.Extension.Activated += () => activated?.Invoke();
-        host.Extension.Connected += _ => refresh();
-        host.Extension.Disconnected += refresh;
-        host.Game.GameData.Loaded += refresh;
-        var source = host.Game.Room;
-        source.Ready += refresh;
-        source.Left += refresh;
-        source.WallItemsLoaded += refresh;
-        source.WallItemAdded += item => { refresh(); if (room?.items.FirstOrDefault(x => x.id == item.Id) is { } entry) item_changed?.Invoke(entry); };
-        source.WallItemUpdated += update;
-        source.WallItemRemoved += _ => refresh();
-        source.EntryTileUpdated += _ => refresh();
-        source.RightsLevelChanged += (_, _) => refresh();
-        source.RoomDataUpdated += _ => refresh();
-        move_capture = host.Extension.Intercept(MessageContracts.Room.WallItem.Move.Key, intercept =>
+    }
+
+    GameHost? ensure_host()
+    {
+        lock (host_gate)
         {
-            if (!pick_start) return;
-            int position = 0;
-            var reader = intercept.Packet.ReaderAt(ref position);
-            var request = MessageContracts.Room.WallItem.Move.Parse(in reader);
-            intercept.Block();
-            pick_start = false;
-            display(request.ItemId, room?.items.FirstOrDefault(x => x.id == request.ItemId)?.location);
-            start_picked?.Invoke(request.Location);
-        });
+            if (disposed) return null;
+            if (host is not null) return host;
+            var created = new GameHost(new GameHostOptions
+            {
+                GEarth = options,
+                ReconnectTransport = !options.IsLaunchedByGEarth
+            });
+            created.Extension.Activated += () => activated?.Invoke();
+            if (options.IsLaunchedByGEarth)
+                created.Extension.InterceptorDisconnected += () => host_closed.TrySetResult();
+            created.Extension.Connected += _ => refresh();
+            created.Extension.Disconnected += refresh;
+            created.Game.GameData.Loaded += refresh;
+            var source = created.Game.Room;
+            source.Ready += refresh;
+            source.Left += refresh;
+            source.WallItemsLoaded += refresh;
+            source.WallItemAdded += item => { refresh(); if (room?.items.FirstOrDefault(x => x.id == item.Id) is { } entry) item_changed?.Invoke(entry); };
+            source.WallItemUpdated += update;
+            source.WallItemRemoved += _ => refresh();
+            source.EntryTileUpdated += _ => refresh();
+            source.RightsLevelChanged += (_, _) => refresh();
+            source.RoomDataUpdated += _ => refresh();
+            move_capture = created.Extension.Intercept(MessageContracts.Room.WallItem.Move.Key, intercept =>
+            {
+                if (!pick_start) return;
+                int position = 0;
+                var reader = intercept.Packet.ReaderAt(ref position);
+                var request = MessageContracts.Room.WallItem.Move.Parse(in reader);
+                intercept.Block();
+                pick_start = false;
+                display(request.ItemId, room?.items.FirstOrDefault(x => x.id == request.ItemId)?.location);
+                start_picked?.Invoke(request.Location);
+            });
+            host = created;
+            return created;
+        }
     }
 
     public async Task start(CancellationToken token)
     {
-        await host.StartAsync(token).ConfigureAwait(false);
+        if (ensure_host() is not { } current_host) return;
+        await current_host.StartAsync(token).ConfigureAwait(false);
         refresh();
-        await host.TransportTask.WaitAsync(token).ConfigureAwait(false);
+        if (options.IsLaunchedByGEarth)
+            await Task.WhenAny(current_host.TransportTask, host_closed.Task).WaitAsync(token).ConfigureAwait(false);
+        else
+            await current_host.TransportTask.WaitAsync(token).ConfigureAwait(false);
     }
 
     void refresh()
     {
+        var current_host = host;
+        if (current_host is null) return;
         lock (snapshot_gate)
         {
             item_indices.Clear();
             furniture.Clear();
-            var source = host.Game.Room;
+            var source = current_host.Game.Room;
             if (source.IsInRoom && source.FloorPlan is { } plan && source.WallItemsAreLoaded)
             {
                 var items = source.WallItems.Select(item =>
                 {
-                    var info = host.Game.GameData.Furni?.GetInfo(item);
+                    var info = current_host.Game.GameData.Furni?.GetInfo(item);
                     string name = info?.Name ?? $"Wall item {item.Kind}";
                     if (info?.ClassName == "poster" &&
-                        host.Game.GameData.Texts?[$"poster_{item.Data}_name"] is { Length: > 0 } poster)
+                        current_host.Game.GameData.Texts?[$"poster_{item.Data}_name"] is { Length: > 0 } poster)
                         name = poster;
                     return new WallEntry(item.Id, item.Kind, name, item.Location);
                 }).ToArray();
@@ -119,7 +151,7 @@ public sealed class WallSession : IWallSession
             else
             {
                 room = null;
-                status = host.Extension.IsInterceptorConnected ? "Enter or reload a room" : "Waiting for G-Earth";
+                status = current_host.Extension.IsInterceptorConnected ? "Enter or reload a room" : "Waiting for G-Earth";
             }
         }
         changed?.Invoke();
@@ -175,11 +207,11 @@ public sealed class WallSession : IWallSession
 
     void display(Id id, WallLocation? location)
     {
-        if (location is null) return;
+        if (location is null || host is not { } current_host) return;
         WallItem? source;
         lock (snapshot_gate) furniture.TryGetValue(id, out source);
         if (source is null) return;
-        if (!host.Messages.TryGetHeader(MessageKeys.Room.WallItem.Updated, out var header))
+        if (!current_host.Messages.TryGetHeader(MessageKeys.Room.WallItem.Updated, out var header))
             throw new InvalidOperationException("The client wall-item update is not available yet. Reload the room.");
         var item = new WallItem
         {
@@ -187,15 +219,16 @@ public sealed class WallSession : IWallSession
             OwnerId = source.OwnerId, OwnerName = source.OwnerName, Usage = source.Usage,
             SecondsToExpiration = source.SecondsToExpiration, Identifier = source.Identifier
         };
-        var catalog = host.Extension.CaptureSessionCatalog();
-        using var packet = host.Messages.CreatePacket(header);
+        var catalog = current_host.Extension.CaptureSessionCatalog();
+        using var packet = current_host.Messages.CreatePacket(header);
         new WallItemUpdate(item).Compose(packet.Writer());
-        host.Extension.Send(packet, catalog.Session, catalog.Catalog);
+        current_host.Extension.Send(packet, catalog.Session, catalog.Catalog);
     }
 
     public async Task<bool> move(WallEntry item, WallLocation target, long generation, CancellationToken token)
     {
         if (item.location == target) return true;
+        if (host is not { } current_host) return false;
         var confirmed = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         void check()
         {
@@ -214,7 +247,7 @@ public sealed class WallSession : IWallSession
                 target.Offset.X, target.Offset.Y, target.Orientation.ToString());
             var original = new RoomPlacementWallPosition(item.location.Wall.X, item.location.Wall.Y,
                 item.location.Offset.X, item.location.Offset.Y, item.location.Orientation.ToString());
-            await host.Api.InvokeAsync<RoomPlacementWallMoveRequest, RoomPlacementDispatchReceipt>(
+            await current_host.Api.InvokeAsync<RoomPlacementWallMoveRequest, RoomPlacementDispatchReceipt>(
                 ApiIds.RoomPlacementWallMove, new(item.id, position, original, ExpectedRoomGeneration: generation), token);
             check();
             return await confirmed.Task.WaitAsync(TimeSpan.FromSeconds(2), token).ConfigureAwait(false);
@@ -225,8 +258,20 @@ public sealed class WallSession : IWallSession
 
     public async ValueTask DisposeAsync()
     {
-        move_capture.Dispose();
+        GameHost? current_host;
+        IDisposable? capture;
+        lock (host_gate)
+        {
+            if (disposed) return;
+            disposed = true;
+            current_host = host;
+            capture = move_capture;
+            host = null;
+            move_capture = null;
+        }
+        capture?.Dispose();
+        if (current_host is null) return;
         try { restore_preview(); }
-        finally { await host.DisposeAsync().ConfigureAwait(false); }
+        finally { await current_host.DisposeAsync().ConfigureAwait(false); }
     }
 }
